@@ -1,79 +1,40 @@
-import { authAPI, getStoredAuth, setStoredAuth, clearStoredAuth } from './api/apiService';
+import { clearStoredAuth, fetchJson, getStoredAuth, setStoredAuth } from './api/apiService';
+
+// What the UI offers. The backend enforces the same rules.
+const PERMISSIONS = {
+  admin: { canCreate: true, canEdit: true, canEditAllFields: true, canDelete: true, canExport: true, canImport: true },
+  corporate_admin: { canEdit: true }, // job role only
+};
 
 export const authProvider = {
   login: async ({ username, password }) => {
-    try {
-      const data = await authAPI.login(username, password);
-      const { token, account_role } = data;
-
-      // Store token and account role
-      setStoredAuth(token, account_role);
-
-      return Promise.resolve();
-    } catch (error) {
-      return Promise.reject(error);
-    }
-  },
-
-  logout: () => {
     clearStoredAuth();
-    return Promise.resolve();
+    const { token, account_role } = await fetchJson('/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ username, password }),
+    });
+    setStoredAuth(token, account_role);
   },
 
-  checkAuth: () => {
-    const { token } = getStoredAuth();
-    return token ? Promise.resolve() : Promise.reject();
+  logout: async () => clearStoredAuth(),
+
+  checkAuth: async () => {
+    // Go to the login page without an error message: a first visit is not a mistake.
+    // When a session ends, checkError says why.
+    if (!getStoredAuth().token) return Promise.reject({ message: false });
   },
 
-  checkError: (error) => {
-    const status = error.status;
-    if (status === 401 || status === 403) {
-      clearStoredAuth();
-      return Promise.reject();
-    }
-    return Promise.resolve();
+  // 401: the session is over, and the message says why. A 403 only means that this one action is not allowed.
+  checkError: async ({ status, message }) => {
+    if (status === 401) throw new Error(message);
   },
 
-  getIdentity: () => {
-    const { token, accountRole } = getStoredAuth();
-    if (token) {
-      return Promise.resolve({
-        id: 'user',
-        fullName: accountRole || 'User',
-        role: accountRole,
-      });
-    }
-    return Promise.reject();
+  getIdentity: async () => {
+    // The user id is the subject of the token
+    const { sub } = JSON.parse(atob(getStoredAuth().token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')));
+    const { id, name } = await fetchJson(`/users/${sub}`);
+    return { id, fullName: name };
   },
 
-  getPermissions: () => {
-    const { accountRole } = getStoredAuth();
-    // Return permissions based on account role
-    if (accountRole === 'admin') {
-      return Promise.resolve({
-        canCreate: true,
-        canEdit: true,
-        canDelete: true,
-        canExport: true,
-        canImport: true,
-      });
-    } else if (accountRole === 'corporate_admin') {
-      return Promise.resolve({
-        canCreate: false,
-        canEdit: true, // Can only edit job role
-        canDelete: false,
-        canExport: false,
-        canImport: false,
-      });
-    } else {
-      return Promise.resolve({
-        canCreate: false,
-        canEdit: false,
-        canDelete: false,
-        canExport: false,
-        canImport: false,
-      });
-    }
-  },
+  getPermissions: async () => PERMISSIONS[getStoredAuth().accountRole] || {},
 };
-

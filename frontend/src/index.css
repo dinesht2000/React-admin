@@ -1,0 +1,19 @@
+/* Rules that must also reach dialogs and menus, which MUI renders outside the app root. */
+body {
+  margin: 0;
+  background: #f5f9ff;
+}
+
+.Mui-focusVisible,
+a:focus-visible,
+input[type='file']:focus-visible {
+  outline: 2px solid #0b63e5;
+  outline-offset: 2px;
+}
+
+/* Keep colour and opacity feedback, drop everything that moves. */
+@media (prefers-reduced-motion: reduce) {
+  * {
+    transition-property: opacity, color, background-color, border-color !important;
+  }
+}

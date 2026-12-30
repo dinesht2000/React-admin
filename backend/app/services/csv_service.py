@@ -4,209 +4,124 @@ Handles CSV file validation, row processing, and user creation.
 """
 import csv
 import io
+import logging
 
-from typing import List, Dict, Tuple
+from typing import Dict, List
+from pydantic import ValidationError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
-from app.db.models import User, AccountRoleEnum, JobRoleEnum, StatusEnum
+from app.db.models import User
 from app.core.security import get_password_hash
+from app.schemas.user import UserCreate
 
 
+logger = logging.getLogger("uvicorn.error")
 
-# Required CSV columns for user import
+MAX_ROWS = 500  # one bcrypt hash per row, about 0.2s each, while the browser waits
 REQUIRED_COLUMNS = ["name", "email", "password"]
-# Optional CSV columns
 OPTIONAL_COLUMNS = ["role", "status", "account_role"]
-# Maximum file size: 5MB
-MAX_FILE_SIZE = 5 * 1024 * 1024
+EXPORT_COLUMNS = ["id", "name", "email", "role", "status", "account_role", "created_at", "updated_at"]
 
-def validate_csv_columns(headers: List[str]) -> Tuple[bool, List[str]]:
-    # Strictly validate CSV file columns.
-    # Requires exact required columns and rejects unknown columns.
-    # Returns Tuple of (is_valid: bool, errors: List[str])
+
+def validate_csv_columns(headers: List[str]) -> List[str]:
+    # Requires every required column and rejects duplicate and unknown ones. Returns the errors.
+    named = [h for h in headers if h]
+    if not named:
+        return ["CSV file has no headers"]
 
     errors = []
-    headers_lower = [h.lower().strip() for h in headers if h and h.strip()]
-    if not headers_lower:
-        errors.append("CSV file has no headers")
-        return False, errors
-    
-    # Check for duplicate headers
-    if len(headers_lower) != len(set(headers_lower)):
-        duplicates = [h for h in set(headers_lower) if headers_lower.count(h) > 1]
+    duplicates = sorted({h for h in named if named.count(h) > 1})
+    if duplicates:
         errors.append(f"Duplicate column headers found: {', '.join(duplicates)}")
-    
-    # Check all required columns are present
-    for required in REQUIRED_COLUMNS:
-        if required not in headers_lower:
-            errors.append(f"Missing required column: {required}")
-    
-    # Check for unknown/extra columns (strict validation)
-    all_valid_columns = set(REQUIRED_COLUMNS + OPTIONAL_COLUMNS)
-    unknown_columns = [h for h in headers_lower if h not in all_valid_columns]
-    if unknown_columns:
-        errors.append(f"Unknown columns found: {', '.join(unknown_columns)}. Allowed columns: {', '.join(sorted(all_valid_columns))}")
-    
-    return len(errors) == 0, errors
 
-def process_csv_row(row: Dict[str, str], row_number: int, db: Session) -> Tuple[bool, Dict]:
-    # Process a single CSV row and create user if valid.            
-    # Returns (success: bool, result: dict with user_id or errors)
+    errors += [f"Missing required column: {c}" for c in REQUIRED_COLUMNS if c not in named]
 
-    errors = []
-    
-    # Validate required fieldsname, email, password
-    name = row.get("name", "").strip()
-    email = row.get("email", "").strip().lower()
-    password = row.get("password", "").strip()
-    
-    # Validate name (2-100 characters)
-    if not name or len(name) < 2 or len(name) > 100:
-        errors.append("Name must be 2-100 characters")
-    
-    # Validate email format and uniqueness
-    if not email:
-        errors.append("Email is required")
-    else:
-        # Strict email format validation
-        import re
-        email_pattern = r'^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$'
-        if not re.match(email_pattern, email):
-            errors.append("Invalid email format")
-        elif len(email) > 254:
-            errors.append("Email address is too long (max 254 characters)")
-        else:
-            # Check email uniqueness at DB level
-            if db.query(User).filter(User.email == email).first():
-                errors.append("Email already registered")
-    
-    # Validate password
-    if not password:
-        errors.append("Password is required")
-    elif len(password) < 1:
-        errors.append("Password cannot be empty")
-    elif len(password) > 500:
-        errors.append("Password is too long (max 500 characters)")
-    elif password.strip() != password:
-        errors.append("Password cannot have leading or trailing whitespace")
-    
-    # Validate optional fields
-    role = row.get("role", "").strip().lower()
-    if role and role not in ["manager", "developer"]:
-        errors.append(f"Invalid role: {role}. Must be 'manager' or 'developer'")
-    
-    status = row.get("status", "active").strip().lower()
-    if status and status not in ["active", "inactive"]:
-        errors.append(f"Invalid status: {status}. Must be 'active' or 'inactive'")
-    
-    account_role = row.get("account_role", "end_user").strip().lower()
-    if account_role and account_role not in ["admin", "corporate_admin", "end_user"]:
-        errors.append(f"Invalid account_role: {account_role}")
-    
-    if errors:
-        return False, {"row": row_number, "errors": errors}
-    
-    # Create user
+    allowed = REQUIRED_COLUMNS + OPTIONAL_COLUMNS
+    unknown = [h for h in named if h not in allowed]
+    if unknown:
+        errors.append(f"Unknown columns found: {', '.join(unknown)}. Allowed columns: {', '.join(allowed)}")
+    return errors
+
+
+def create_user_from_row(row: Dict[str, str], db: Session) -> List[str]:
+    # Create a user from one row, under the same rules as the API. Returns the errors.
+    if None in row:  # where DictReader puts cells beyond the header
+        return ["Row has more cells than the header"]
+
+    values = {k: v.strip() for k, v in row.items() if k and v.strip()}
+    for field in OPTIONAL_COLUMNS:
+        if field in values:
+            values[field] = values[field].lower()
+
     try:
-        new_user = User(
-            name=name,
-            email=email,
-            password=get_password_hash(password),
-            role=JobRoleEnum(role) if role else None,
-            status=StatusEnum(status) if status else StatusEnum.active,
-            account_role=AccountRoleEnum(account_role) if account_role else AccountRoleEnum.end_user
-        )
-        db.add(new_user)
+        data = UserCreate(**values)
+    except ValidationError as e:
+        return [f"{error['loc'][0]}: {error['msg'].removeprefix('Value error, ')}" for error in e.errors()]
+
+    try:
+        # Checked first because hashing is slow; the constraint still decides
+        if db.query(User.id).filter(User.email == data.email).first():
+            return ["Email already registered"]
+        db.add(User(**data.model_dump(exclude={"password"}), password=get_password_hash(data.password)))
         db.commit()
-        db.refresh(new_user)
-        return True, {"row": row_number, "user_id": str(new_user.id)}
-    except Exception as e:
+    except IntegrityError:
         db.rollback()
-        # Check for unique constraint violation
-        if "unique" in str(e).lower() or "duplicate" in str(e).lower():
-            return False, {"row": row_number, "errors": ["Email already registered (database constraint)"]}
-        return False, {"row": row_number, "errors": [f"Database error: {str(e)}"]}
+        return ["Email already registered"]
+    except SQLAlchemyError:
+        # Earlier rows are already saved, so carry on and report this one
+        logger.exception("CSV import: could not save a row")
+        db.rollback()
+        return ["This row could not be saved. Please try it again."]
+    return []
+
 
 def process_csv_upload(file_content: bytes, db: Session) -> Dict:
-    # Process CSV file upload for bulk user creation.   
-    # Validates file size, format, columns, and processes each row.
-    # Returns Dictionary with total_rows, users_created, and errors list
+    # Returns total_rows, users_created and an errors list. Valid rows are kept when others fail.
+    def rejected(errors):
+        return {"total_rows": 0, "users_created": 0, "errors": [{"row": 0, "errors": errors}]}
 
-    # Check file size limit
-    file_size = len(file_content)
-    if file_size > MAX_FILE_SIZE:
-        return {
-            "total_rows": 0,
-            "users_created": 0,
-            "errors": [{"row": 0, "errors": [f"File size exceeds {MAX_FILE_SIZE / 1024 / 1024}MB limit"]}]
-        }
-    
-    # Parse CSV file
     try:
-        text_content = file_content.decode('utf-8')
-        csv_reader = csv.DictReader(io.StringIO(text_content))
-        headers = csv_reader.fieldnames or []
-    except Exception as e:
-        return {
-            "total_rows": 0,
-            "users_created": 0,
-            "errors": [{"row": 0, "errors": [f"Invalid CSV format: {str(e)}"]}]
-        }
-    
-    # Validate required columns exist
-    is_valid, column_errors = validate_csv_columns(headers)
-    if not is_valid:
-        return {
-            "total_rows": 0,
-            "users_created": 0,
-            "errors": [{"row": 0, "errors": column_errors}]
-        }
-    
-    # Process each row individually
-    total_rows = 0
-    users_created = 0
+        # utf-8-sig: Excel starts UTF-8 files with a byte order mark
+        reader = csv.DictReader(io.StringIO(file_content.decode("utf-8-sig"), newline=""), restval="")
+        reader.fieldnames = [h.strip().lower() for h in reader.fieldnames or []]
+        # line_num is the line in the file, right even after blank lines. Reading everything
+        # first means a file that breaks halfway creates nothing.
+        rows = [(reader.line_num, row) for row in reader]
+    except (UnicodeDecodeError, csv.Error) as e:
+        return rejected([f"Invalid CSV format: {e}"])
+
+    column_errors = validate_csv_columns(reader.fieldnames)
+    if column_errors:
+        return rejected(column_errors)
+    if len(rows) > MAX_ROWS:
+        return rejected([f"The file has {len(rows)} rows. Please split it into files of at most {MAX_ROWS}."])
+
     errors = []
-    
-    for row_num, row in enumerate(csv_reader, start=2):  # Start at 2 (row 1 is header)
-        total_rows += 1
-        # Normalize column names (case-insensitive)
-        normalized_row = {k.lower().strip(): v for k, v in row.items()}
-        success, result = process_csv_row(normalized_row, row_num, db)
-        
-        if success:
-            users_created += 1
-        else:
-            errors.append(result)
-    return {
-        "total_rows": total_rows,
-        "users_created": users_created,
-        "errors": errors
-    }
+    for line, row in rows:
+        row_errors = create_user_from_row(row, db)
+        if row_errors:
+            errors.append({"row": line, "errors": row_errors})
+    return {"total_rows": len(rows), "users_created": len(rows) - len(errors), "errors": errors}
 
-def export_users_to_csv(
-    users: List[User],
-    filters: Dict = None
-) -> str:
-    # Export list of users to CSV format.
-    # Returns CSV formatted string with user data
+
+def _safe_cell(value: str) -> str:
+    # Spreadsheets run cells that start with these characters as formulas; a quote makes them text
+    return f"'{value}" if value.startswith(("=", "+", "-", "@", "\t", "\r")) else value
+
+
+def export_users_to_csv(users: List[User]) -> str:
     output = io.StringIO()
-    
-    # Define CSV column headers
-    fieldnames = ["id", "name", "email", "role", "status", "account_role", "created_at", "updated_at"]
-    writer = csv.DictWriter(output, fieldnames=fieldnames)
-    writer.writeheader()
-    
-    # Write each user as a CSV row
+    writer = csv.writer(output)
+    writer.writerow(EXPORT_COLUMNS)
     for user in users:
-        writer.writerow({
-            "id": str(user.id),
-            "name": user.name,
-            "email": user.email,
-            "role": user.role.value if user.role else "",
-            "status": user.status.value if user.status else "",
-            "account_role": user.account_role.value if user.account_role else "",
-            "created_at": user.created_at.isoformat() if user.created_at else "",
-            "updated_at": user.updated_at.isoformat() if user.updated_at else ""
-        })
-    
+        writer.writerow([
+            str(user.id),
+            _safe_cell(user.name),
+            _safe_cell(user.email),
+            user.role.value if user.role else "",
+            user.status.value if user.status else "",
+            user.account_role.value if user.account_role else "",
+            f"{user.created_at.isoformat()}Z",
+            f"{user.updated_at.isoformat()}Z",
+        ])
     return output.getvalue()
-

@@ -1,85 +1,73 @@
 import React, { useState } from 'react';
-import { useLogin, useNotify } from 'react-admin';
+import { useLogin } from 'react-admin';
+import { Alert, Box, Button, Card, TextField, Typography } from '@mui/material';
+import PeopleIcon from '@mui/icons-material/PeopleOutlined';
 
 const LoginPage = () => {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
+  const [error, setError] = useState(null);
+  const [loading, setLoading] = useState(false);
   const login = useLogin();
-  const notify = useNotify();
 
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault();
-    login({ username, password })
-      .catch(() => notify('Invalid username or password', { type: 'error' }));
+    setError(null);
+    setLoading(true);
+    try {
+      await login({ username, password });
+    } catch (err) {
+      setError(err.message);
+      setLoading(false);
+    }
   };
 
   return (
-    <div style={{ 
-      display: 'flex', 
-      justifyContent: 'center', 
-      alignItems: 'center', 
-      height: '100vh',
-      backgroundColor: '#f5f5f5'
-    }}>
-      <form onSubmit={handleSubmit} style={{
-        padding: '2rem',
-        backgroundColor: 'white',
-        borderRadius: '8px',
-        boxShadow: '0 2px 4px rgba(0,0,0,0.1)',
-        minWidth: '300px'
-      }}>
-        <h2 style={{ marginBottom: '1.5rem', textAlign: 'center' }}>Login</h2>
-        <div style={{ marginBottom: '1rem' }}>
-          <label style={{ display: 'block', marginBottom: '0.5rem' }}>Username (Email)</label>
-          <input
-            type="text"
+    <Box
+      component="main"
+      sx={{
+        minHeight: '100vh',
+        boxSizing: 'border-box',
+        p: 2,
+        display: 'grid',
+        placeItems: 'center',
+        background: 'linear-gradient(#DCEBFF, #F5F9FF 60%)',
+      }}
+    >
+      <Card sx={{ width: '100%', maxWidth: 400, boxSizing: 'border-box', p: { xs: 3, sm: 4 } }}>
+        <PeopleIcon color="primary" sx={{ fontSize: 40 }} />
+        <Typography variant="h4" component="h1" sx={{ mt: 1 }}>User Admin</Typography>
+        <Typography color="text.secondary" sx={{ mt: 0.5, mb: 2 }}>Sign in to manage users</Typography>
+        <form onSubmit={handleSubmit}>
+          {error && <Alert severity="error" sx={{ mb: 1 }}>{error}</Alert>}
+          <TextField
+            label="Email"
+            type="email"
+            autoComplete="username"
             value={username}
             onChange={(e) => setUsername(e.target.value)}
+            size="medium"
             required
-            style={{
-              width: '100%',
-              padding: '0.5rem',
-              border: '1px solid #ddd',
-              borderRadius: '4px',
-              boxSizing: 'border-box'
-            }}
+            fullWidth
+            autoFocus
           />
-        </div>
-        <div style={{ marginBottom: '1.5rem' }}>
-          <label style={{ display: 'block', marginBottom: '0.5rem' }}>Password</label>
-          <input
+          <TextField
+            label="Password"
             type="password"
+            autoComplete="current-password"
             value={password}
             onChange={(e) => setPassword(e.target.value)}
+            size="medium"
             required
-            style={{
-              width: '100%',
-              padding: '0.5rem',
-              border: '1px solid #ddd',
-              borderRadius: '4px',
-              boxSizing: 'border-box'
-            }}
+            fullWidth
           />
-        </div>
-        <button
-          type="submit"
-          style={{
-            width: '100%',
-            padding: '0.75rem',
-            backgroundColor: '#1976d2',
-            color: 'white',
-            border: 'none',
-            borderRadius: '4px',
-            cursor: 'pointer',
-            fontSize: '1rem'
-          }}
-        >
-          Login
-        </button>
-      </form>
-    </div>
+          <Button type="submit" variant="contained" size="large" fullWidth disabled={loading} sx={{ mt: 2 }}>
+            {loading ? 'Signing in…' : 'Sign in'}
+          </Button>
+        </form>
+      </Card>
+    </Box>
   );
 };
 
 export default LoginPage;
-
