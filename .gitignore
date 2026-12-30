@@ -15,6 +15,7 @@ ENV/
 .env
 .env.local
 .env.*.local
+backend/.secret_key*
 
 # Node modules
 node_modules/

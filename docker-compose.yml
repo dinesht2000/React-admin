@@ -27,7 +27,7 @@ services:
       - "8000:8000"
     environment:
       DATABASE_URL: postgresql+psycopg2://postgres:postgres@postgres:5432/fastapi_db
-      SECRET_KEY: your-secret-key-change-this-in-production
+      SECRET_KEY: ${SECRET_KEY:-}  # empty: a random local key is generated in backend/.secret_key
       ALGORITHM: HS256
       ACCESS_TOKEN_EXPIRE_HOURS: 24
       CORS_ORIGINS: http://localhost:3000,http://frontend:3000

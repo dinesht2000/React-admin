@@ -14,14 +14,14 @@ fi
 # Start PostgreSQL with Docker Compose
 echo ""
 echo "Starting PostgreSQL database..."
-docker-compose up -d
+docker compose up -d postgres
 
 # Wait for PostgreSQL to be ready
 echo "Waiting for PostgreSQL to be ready..."
 sleep 5
 
 # Check if PostgreSQL is ready
-until docker-compose exec -T postgres pg_isready -U postgres > /dev/null 2>&1; do
+until docker compose exec -T postgres pg_isready -U postgres > /dev/null 2>&1; do
     echo "Waiting for PostgreSQL..."
     sleep 2
 done
@@ -66,7 +66,7 @@ cleanup() {
     echo "Shutting down services..."
     kill $BACKEND_PID 2>/dev/null
     kill $FRONTEND_PID 2>/dev/null
-    docker-compose down
+    docker compose stop postgres
     exit
 }
 
